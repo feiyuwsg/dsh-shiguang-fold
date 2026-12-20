@@ -1,0 +1,52 @@
+{
+  "name": "dsh-shiguang-fold",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.0-rc.1 <0.4.0-0"
+  },
+  "description": "上下文折叠插件：把已经结束的旧对话压成模型自己写的摘要块，带提醒、到期遗忘和提及续期。三个工具，本地 JSONL，不联网。",
+  "files": [
+    "index.js",
+    "dsh.bundle.patch.yml",
+    "lib/*.js",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh.bundle.patch.yml"
+    }
+  },
+  "license": "MIT",
+  "author": "DD",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "context",
+    "compaction",
+    "fold"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/feiyuwsg/dsh-shiguang-fold.git"
+  },
+  "homepage": "https://github.com/feiyuwsg/dsh-shiguang-fold",
+  "bugs": {
+    "url": "https://github.com/feiyuwsg/dsh-shiguang-fold/issues"
+  }
+}

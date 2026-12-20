@@ -1,0 +1,4 @@
+- insert:
+    - id: shiguang-fold
+      name: 'dsh-shiguang-fold'
+      config: {}

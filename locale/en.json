@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Context fold",
+    "description": "Folds finished old conversations into summary blocks written by the model itself, with fold and merge reminders, time-based expiry and mention-based renewal. Three tools, local JSONL storage, no network."
+  }
+}
