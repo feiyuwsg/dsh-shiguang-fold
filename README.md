@@ -5,7 +5,7 @@
 ## 它做什么
 
 - 三个工具：`fold_status`（看上下文大小、活跃摘要、可压段）、`fold_compress`（把最旧一段旧对话压成你写的摘要）、`fold_merge`（把池子里最旧的几张摘要合并成一张更短的）。
-- 自动提醒：本轮历史超过 `nudgeChars` 且存在可压段时注入折叠提醒；摘要池合计超过 `summaryPoolChars`，或有旧摘要剩余寿命不足 `mergeSoonMs` 时注入合并提醒。每轮各最多一次。
+- 自动提醒：当前上下文（DSH surface）超过 `nudgeChars` 且存在可压段时注入折叠提醒；摘要池合计超过 `summaryPoolChars`，或有旧摘要剩余寿命不足 `mergeSoonMs` 时注入合并提醒。每轮各最多一次。
 - 到期遗忘：旧对话原话保留 `forgetAfterMs`（默认 48 小时）后整段换成遗忘占位；摘要底子 `summaryTtlMs`（默认 72 小时）。模型在两段对话内提及某块（块号前八位，或与摘要的字词重合）会续期 `mentionExtendMs`（默认 6 小时），同一天累计最多 `mentionDailyCapMs`（默认 24 小时）。原文文件不动。
 - 模式：`active`（默认，真实替换上下文里的旧段）与 `shadow`（只记账）。用环境变量 `DSH_FOLD_MODE` 或插件 config 的 `mode` 切换。
 
@@ -34,7 +34,7 @@ DSH 的插件页选 Add plugin，指向本目录；或 `npm pack` 后用生成�
 | summaryTtlMs | 72 小时 | 摘要底子时间 |
 | mentionExtendMs | 6 小时 | 每次提及续期 |
 | mentionDailyCapMs | 24 小时 | 同日续期封顶 |
-| nudgeChars | 100000 | 历史字数超过这个数发折叠提醒 |
+| nudgeChars | 100000 | 当前上下文（surface）字数超过这个数发折叠提醒 |
 | summaryPoolChars | 4000 | 摘要池合计字数超过这个数提醒合并 |
 | mergeSoonMs | 24 小时 | 有摘要剩余寿命不足这个数提醒合并 |
 
@@ -56,3 +56,4 @@ node --test
 - 提及判定是启发式（块号前八位、与摘要的中文字词重合），不是语义理解，会漏判也会误判。
 - active 模式的替换依赖 DSH 0.3 的会话 surface API（`session.surface` / `session.append` 的 `surfaceOp`），换大版本可能失效。
 - 折叠块到期后会变成「〖旧摘要已遗忘〗」占位；想留住某张摘要，在对话里继续用到它即会续期。
+- 提醒和 `fold_status` 的字数只算当前 DSH surface 上还在的消息；被折叠或遗忘的原话不再计入。

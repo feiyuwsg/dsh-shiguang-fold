@@ -12,6 +12,22 @@ import { DEFAULTS } from './lib/config.js';
 export const name = 'shiguang-fold';
 export const inject = ['tools'];
 
+function deepFreezeValue(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreezeValue(value[key]);
+  }
+  return value;
+}
+// 与 @deepseek-ai/dsh-llm 的 createUserMessage 等价：不依赖工作区外包解析。
+function foldUserMessage(text) {
+  return deepFreezeValue({
+    id: crypto.randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: { kind: 'shiguang-fold' },
+  });
+}
 function msgText(m) {
   if (!m) return '';
   const c = m.content;
@@ -29,7 +45,29 @@ function msgAllText(m) {
 function sidOf(agent) { return String(agent?.session?.id || agent?.session?.header?.id || ''); }
 function cwdOf(agent) { return String(agent?.session?.header?.cwd || agent?.session?.cwd || ''); }
 
-// 从会话事件里取整段历史消息（pre-step 的 messages 只有本轮）
+// 从一条会话事件里取出消息对象
+function eventMessage(ev) {
+  if (!ev || typeof ev !== 'object') return null;
+  if (ev.type !== 'user/message' && ev.type !== 'assistant/message' && ev.type !== 'tool/result') return null;
+  const m = ev.data && (ev.data.message || ev.data);
+  return m && typeof m === 'object' ? m : null;
+}
+
+// 当前上下文：只取 surface 上还在的消息（折叠/遗忘后的占位也在其中；被替换的原话不在）
+export function surfaceMessages(agent) {
+  try {
+    const s = agent && agent.session;
+    if (!s || !s.surface || !Array.isArray(s.surface.nodes) || typeof s.eventAt !== 'function') return null;
+    const out = [];
+    for (const seq of s.surface.nodes) {
+      const m = eventMessage(s.eventAt(seq));
+      if (m) out.push(m);
+    }
+    return out;
+  } catch { return null; }
+}
+
+// 兜底：从会话事件里取整段历史消息（surface API 不在时用；已经替换掉的原话也会被算进来）
 function historyMessages(agent) {
   try {
     const s = agent && agent.session;
@@ -38,11 +76,8 @@ function historyMessages(agent) {
     if (!Array.isArray(evs)) return null;
     const out = [];
     for (const ev of evs) {
-      if (!ev || typeof ev !== 'object') continue;
-      let m = null;
-      if (ev.type === 'user/message') m = ev.data && (ev.data.message || ev.data);
-      else if (ev.type === 'assistant/message' || ev.type === 'tool/result') m = ev.data && (ev.data.message || ev.data);
-      if (m && typeof m === 'object') out.push(m);
+      const m = eventMessage(ev);
+      if (m) out.push(m);
     }
     return out;
   } catch { return null; }
@@ -188,8 +223,9 @@ export function apply(ctx, config = {}) {
       if (decision && decision.kind === 'reject') return decision;
       if (event && event.signal && event.signal.aborted) return decision;
       const sid = sidOf(event && event.agent), base = cwdOf(event && event.agent);
-      const hist = historyMessages(event && event.agent);
-      const msgs = hist || (Array.isArray(decision && decision.messages) ? decision.messages : (Array.isArray(event && event.messages) ? event.messages : []));
+      const surface = surfaceMessages(event && event.agent);
+      const hist = surface === null ? historyMessages(event && event.agent) : null;
+      const msgs = surface ?? hist ?? (Array.isArray(decision && decision.messages) ? decision.messages : (Array.isArray(event && event.messages) ? event.messages : []));
       if (!sid || !base) return decision;
       snaps.set(sid, { turn: event.turn, step: event.step, messages: msgs });
       if (event.step === 1) {
@@ -211,15 +247,13 @@ export function apply(ctx, config = {}) {
             }
             if (canFold && typeof agent.inject === 'function') {
               nudged.add(sid + ':' + event.turn);
-              const mod = await import('@deepseek-ai/dsh-llm');
-              const message = mod.createUserMessage({
-                content: [{ type: 'text', text: '〖折叠提醒〗这轮历史约 ' + chars + ' 字（约 ' + Math.ceil(chars / 2) + ' token），偏长了。先调 fold_status 看能不能压与可压段，再用 fold_compress 把已经结束的旧段压成摘要（摘要自己写，别编）。' }],
-                source: { kind: 'shiguang-fold' },
-              });
+              const message = foldUserMessage('〖折叠提醒〗当前上下文约 ' + chars + ' 字（约 ' + Math.ceil(chars / 2) + ' token），偏长了。先调 fold_status 看能不能压与可压段，再用 fold_compress 把已经结束的旧段压成摘要（摘要自己写，别编）。');
               agent.inject(message);
               logLine(base, { sid, ev: 'nudge', turn: event.turn, chars });
             }
-          } catch { /* 提醒失败不影响主流程 */ }
+          } catch (err) {
+            logLine(base, { sid, ev: 'nudge-fail', turn: event.turn, err: String((err && err.message) || err) });
+          }
         }
         // 摘要池合并提醒：池总字数超线，或有旧摘要不到一天到期（每轮一次）
         try {
@@ -229,16 +263,14 @@ export function apply(ctx, config = {}) {
             const agent = event && event.agent;
             if (agent && typeof agent.inject === 'function') {
               nudged.add('merge:' + sid + ':' + event.turn);
-              const mod = await import('@deepseek-ai/dsh-llm');
-              const message = mod.createUserMessage({
-                content: [{ type: 'text', text: '〖摘要合并提醒〗摘要池该合并了（合计超过 ' + cfg.summaryPoolChars + ' 字，且有旧摘要剩余不足一天）。先调 fold_status 看候选，再调 fold_merge 把最旧的那几张合成一张更短的（摘要自己写，只合并不新编）。' }],
-                source: { kind: 'shiguang-fold' },
-              });
+              const message = foldUserMessage('〖摘要合并提醒〗摘要池该合并了（合计超过 ' + cfg.summaryPoolChars + ' 字，且有旧摘要剩余不足一天）。先调 fold_status 看候选，再调 fold_merge 把最旧的那几张合成一张更短的（摘要自己写，只合并不新编）。');
               agent.inject(message);
               logLine(base, { sid, ev: 'merge-nudge', turn: event.turn, cands: mergeIds.length });
             }
           }
-        } catch { /* 合并提醒失败不影响主流程 */ }
+        } catch (err) {
+          logLine(base, { sid, ev: 'merge-nudge-fail', turn: event.turn, err: String((err && err.message) || err) });
+        }
       }
     } catch { /* 影子记账失败不影响主流程 */ }
     return decision;
@@ -283,7 +315,7 @@ export function apply(ctx, config = {}) {
           spanInfo = { fromSeq: seqs[0], toSeq: seqs[seqs.length - 1], count: seqs.length };
         } else {
           const snap = snaps.get(sid);
-          const msgs = historyMessages(exec && exec.agent) || (snap && snap.messages) || [];
+          const msgs = surfaceMessages(exec && exec.agent) ?? (snap && snap.messages) ?? historyMessages(exec && exec.agent) ?? [];
           const span = pickFoldSpan(msgs, cfg);
           if (!span) return { ok: false, reason: '没有可折的旧消息（都在保护窗内）' };
           picked = msgs.slice(span.from, span.to);
@@ -359,7 +391,7 @@ export function apply(ctx, config = {}) {
         const sid = sidOf(exec && exec.agent), base = cwdOf(exec && exec.agent);
         if (!sid || !base) return { ok: false, reason: '没拿到会话或工作目录' };
         const snap = snaps.get(sid);
-        const msgs = (snap && snap.messages) || historyMessages(exec && exec.agent) || [];
+        const msgs = surfaceMessages(exec && exec.agent) ?? (snap && snap.messages) ?? historyMessages(exec && exec.agent) ?? [];
         const chars = msgs.reduce((n, m) => n + msgText(m).length, 0);
         const allBlocks = storeOf(base).listBlocks(sid);
         const blocks = allBlocks.filter((b) => b && b.state !== 'forgotten');
